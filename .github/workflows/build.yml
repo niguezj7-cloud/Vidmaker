@@ -82,7 +82,7 @@ jobs:
             grep -qF "$p" buildozer.spec || { echo "MISSING in buildozer.spec: $p"; exit 1; }
           done
           python -m py_compile main.py
-          for f in icon.png presplash.png; do test -f "$f" || { echo "missing file: $f"; exit 1; }; done
+          for f in icon.png presplash.png characters/cinema.py characters/kivy_preview.py java_src/queries.xml; do test -f "$f" || { echo "missing file: $f"; exit 1; }; done
 
       - name: Cache Buildozer data
         uses: actions/cache@v4

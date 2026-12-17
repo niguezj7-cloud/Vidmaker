@@ -23,8 +23,7 @@ def _find_chars():
 
 CHARS = _find_chars()
 if CHARS is None:
-    raise ImportError('Cannot find the character library (characters/cinema.py). Keep the video_maker folder inside the '
-                      'character_generator folder, next to its characters folder.')
+    raise ImportError('Cannot find the character library (characters/cinema.py). Looked in %s; it holds: %s' % (HERE, sorted(os.listdir(HERE))))
 ROOT = os.path.dirname(CHARS)
 for _p in (CHARS, HERE):
     if _p not in sys.path:
