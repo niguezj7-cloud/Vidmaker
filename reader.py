@@ -13,7 +13,7 @@ import vmpath
 vmpath.ensure_graphics()
 import cinema                                   # noqa: E402  (must be imported before humans)
 import humans                                   # noqa: E402
-from humans import Human, PX, _ik, _mix, _mul   # noqa: E402
+from humans import Human, PX, _ik, _limb, _mix, _mul   # noqa: E402
 from cinema import DARK                         # noqa: E402
 
 SKIN_TONES = {
@@ -143,44 +143,100 @@ class Reader(Human):
             E(0, hb + hh * .93, hw * .80, hh * .10)
 
     # ------------------------------------------------------------------------------------------------ arms and the book
+    FORE = .62          # the forearms point towards the viewer, so they look shorter than the upper arms
+    BW, BH = 15.5, 22.0  # half width and height of the open book
+
     def _arm_pose(self):
         super()._arm_pose()
-        if not self.book:
-            return
-        ua, fa = self.H * .185, self.H * .150
-        sw, sy = self.sw, self.shY
-        base = {}
-        for side in (1, -1):
-            hx, hy = side * 10.5, sy - 43                                          # the lower book corners
-            a1, a2 = _ik(ua, fa, hx - side * (sw / 2 - 1.5), hy - (sy - 4), side)
-            base[side] = (a1, a2)
-        self.base = base
+        if self.book:
+            self._hold(0.0)
+
+    def _hold(self, t, e=0.0):
+        """Moves the book with his breathing and nods, and puts both arms (two-bone IK) on its lower corners."""
+        sw, sy, H = self.sw, self.shY, self.H
+        ua, fe = H * .185, H * .150 * self.FORE
+        br = math.sin(t * 1.7)                                           # breathing, in step with the chest
+        bx = .55 * math.sin(t * .53) + .30 * math.sin(t * 1.31 + 1.0)
+        by = .40 * br + .25 * math.sin(t * .71 + 2.0) - .8 * e * abs(math.sin(t * 5.1))
+        ang = 1.3 * math.sin(t * .47) + .8 * math.sin(t * 1.1 + .6) + .6 * e * math.sin(t * 5.1)
+        cx, cy = bx, sy - 27 + by
+        ca, sa = math.cos(math.radians(ang)), math.sin(math.radians(ang))
+        p = (t - self._page_t) / .9                                      # the right hand reaches up the page to turn it
+        reach = math.sin(math.pi * p) ** 2 if 0 <= p <= 1 else 0.0
+        self._book = (cx, cy, ang)
+        self._hands = {}
         for side, up, fo in ((1, self.armR, self.foreR), (-1, self.armL, self.foreL)):
-            up.angle, fo.angle = base[side]
+            lx, ly = side * (self.BW + .2), -self.BH / 2 + .6            # the lower outer corner, in book coordinates
+            if side == 1:
+                lx, ly = lx - 2.2 * reach, ly + 15.0 * reach
+            wx, wy = cx + lx * ca - ly * sa, cy + lx * sa + ly * ca
+            sx, sh = side * (sw / 2 - 1.5), sy - 4
+            a1, a2 = _ik(ua, fe, wx - sx, wy - sh, side)
+            if up is not None:
+                up.angle, fo.angle = a1, a2
+            ex, ey = sx + ua * math.sin(math.radians(a1)), sh - ua * math.cos(math.radians(a1))
+            self._hands[side] = (ex + fe * math.sin(math.radians(a1 + a2)), ey - fe * math.cos(math.radians(a1 + a2)))
+            if getattr(self, 'handT', None) and side in self.handT:
+                hx, hy = self._hands[side]
+                T, R = self.handT[side]
+                T.xy = (hx * PX, (hy - H / 2.0) * PX)
+                R.angle = ang
+        if getattr(self, 'bookT', None):
+            self.bookT.xy = (cx * PX, (cy - H / 2.0) * PX)
+            self.bookR.angle = ang
 
     def _arms(self, n):
-        super()._arms(n)
-        if not self.book:
-            return
-        u, H, sy = PX, self.H, self.shY
+        if not self.book or self.sp['top'] == 'wrap':
+            return super()._arms(n)
+        sp, u, H = self.sp, PX, self.H
+        sw, sy = self.sw, self.shY
         Y = lambda h: (h - H / 2.0) * u
+        aw = max(3.0, sw * .19 * self.thick)
+        ua, fa = H * .185, H * .150 * self.FORE
+        slv, sleeve_c = sp['sl'], sp['tc']
+        cover = (ua + fa) * slv * (.75 if sp['top'] in ('tee', 'polo', 'work', 'gown') else 1.0)
+        if sp['top'] == 'work':
+            sleeve_c = sp['tc']
+        for side in (1, -1):
+            n.push()
+            n.tr(side * (sw / 2 - 1.5) * u, (sy - 4.0 - H / 2.0) * u)
+            up = n.rot(0)
+            n.col(self.sk)
+            _limb(n, 0, 0, 0, -ua * u, aw * u, aw * .84 * u)
+            n.col(sleeve_c if sp['top'] != 'work' else (.95, .93, .9))
+            _limb(n, 0, 0, 0, -min(cover, ua) * u, (aw + 1.0) * u, (aw * .84 + 1.0 - (aw * .16) * min(cover, ua) / ua) * u)
+            n.push()
+            n.tr(0, -ua * u)
+            fo = n.rot(0)
+            n.col(self.sk)
+            _limb(n, 0, 0, 0, -fa * u, aw * .84 * u, aw * .66 * u)
+            if cover > ua:
+                n.col(sleeve_c)
+                _limb(n, 0, 0, 0, -(cover - ua) * u, (aw * .84 + 1.6) * u, (aw * .68 + 1.4) * u)
+            n.pop()
+            n.pop()
+            if side == 1:
+                self.armR, self.foreR = up, fo
+            else:
+                self.armL, self.foreL = up, fo
+        # the book
         n.push()
-        n.tr(0, Y(sy - 31))
-        pw, ph = 15.5 * u, 22 * u
+        self.bookT = n.tr(0, Y(sy - 27))
+        self.bookR = n.rot(0)
+        pw, ph = self.BW * u, self.BH * u
         n.col((.40, .13, .12))                                                     # cover
         n.rect(-pw - 1.6 * u, -ph / 2 - 1.2 * u, 2 * pw + 3.2 * u, ph + 2.4 * u)
-        for s in (-1, 1):                                                          # the two pages
+        for s_ in (-1, 1):                                                         # the two pages
             n.col((.96, .93, .84))
-            n.rect(0 if s > 0 else -pw, -ph / 2, pw, ph)
+            n.rect(0 if s_ > 0 else -pw, -ph / 2, pw, ph)
             n.col((.30, .28, .26), .55)
             for i in range(10):                                                    # lines of print
                 ly = ph / 2 - (1.8 + i * 1.9) * u
-                x0 = 1.5 * u if s > 0 else -pw + 1.5 * u
+                x0 = 1.5 * u if s_ > 0 else -pw + 1.5 * u
                 n.rect(x0, ly, pw - 3.0 * u - (3 * u if i % 4 == 3 else 0), .35 * u)
         n.col((.55, .50, .42), .55)
         n.rect(-.5 * u, -ph / 2, 1.0 * u, ph)                                     # the gutter
-        # a turning page (hinged at the gutter)
-        n.push()
+        n.push()                                                                   # a turning page (hinged at the gutter)
         self.pageS = n.scl(1, 0.0)
         n.col((.99, .97, .90))
         n.rect(0, -ph / 2 - .6 * u, pw, ph + 1.2 * u)
@@ -188,14 +244,26 @@ class Reader(Human):
         for i in range(8):
             n.rect(1.5 * u, ph / 2 - (1.8 + i * 1.9) * u, pw - 3.0 * u, .35 * u)
         n.pop()
-        # thumbs and fingertips on the lower corners
-        for s in (-1, 1):
-            n.col(self.sk)
-            n.ell(s * (pw - 1.2 * u), -ph / 2 + 1.0 * u, 5.2 * u, 3.6 * u)
-            n.ell(s * (pw + 1.5 * u), -ph / 2 - .2 * u, 3.4 * u, 5.8 * u)
-            n.col(self.skd, .6)
-            n.ell(s * (pw - 3.0 * u), -ph / 2 + 2.6 * u, 3.0 * u, 2.4 * u)
         n.pop()
+        # the hands, on top of the book: palm under the corner, fingers curled beneath, thumb on the page
+        self.handT = {}
+        for side in (1, -1):
+            n.push()
+            T = n.tr(0, 0)
+            R = n.rot(0)
+            for i in range(3):                                                      # fingers curled under the lower edge
+                n.col(self.skd, .55)
+                n.ell(-side * (.9 + 2.7 * i) * u, -4.9 * u, 3.7 * u, 5.4 * u)
+                n.col(self.sk)
+                n.ell(-side * (.9 + 2.7 * i) * u, -4.7 * u, 3.1 * u, 4.8 * u)
+            n.col(self.sk)
+            n.ell(0, -.8 * u, 8.0 * u, 7.0 * u)                                     # palm
+            n.ell(-side * 2.6 * u, 3.9 * u, 3.4 * u, 7.0 * u)                       # thumb, lying on the page
+            n.col(self.skd, .5)
+            n.ell(-side * 2.6 * u, 6.6 * u, 2.4 * u, 2.0 * u)                       # thumb nail
+            n.pop()
+            self.handT[side] = (T, R)
+        self._hold(0.0)
 
     # ------------------------------------------------------------------------------------------------ scarf (after the head)
     def _head(self, n):
@@ -224,6 +292,8 @@ class Reader(Human):
             dt = 1 / 30.0
         self._lt = t
         super().animate(t)
+        if self.book and getattr(self, 'bookT', None):
+            self._hold(t, self.energy)
         k = 1 - math.exp(-dt * 32)
         for i in range(4):
             self.m[i] += (self.mt[i] - self.m[i]) * k
