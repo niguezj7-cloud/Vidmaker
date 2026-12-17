@@ -15,7 +15,7 @@ def _find_chars():
     for _ in range(5):
         for rel in ('characters', os.path.join('character_generator', 'characters')):
             p = os.path.join(d, rel)
-            if os.path.exists(os.path.join(p, 'cinema.py')):
+            if any(os.path.exists(os.path.join(p, 'cinema' + e)) for e in ('.py', '.pyc')):   # an APK keeps only .pyc
                 return p
         d = os.path.dirname(d)
     return None
