@@ -179,7 +179,23 @@ class VideoMakerApp(App):
             self.editor.text = open(sys.argv[1], encoding='utf-8').read()
         Clock.schedule_once(lambda dt: self.apply(), .2)
         Clock.schedule_interval(self.tick, 0)
-        return root
+        # Android 15+ draws apps edge to edge, under the status and navigation bars: keep the app inside them
+        outer = BoxLayout(padding=[0, 0, 0, 0])
+        outer.add_widget(root)
+        if platform == 'android':
+            def insets(*_):
+                try:
+                    from jnius import autoclass
+                    ins = autoclass('org.kivy.android.PythonActivity').mActivity.getWindow().getDecorView().getRootWindowInsets()
+                    if ins is None:
+                        return
+                    l, t, r, b = (ins.getSystemWindowInsetLeft(), ins.getSystemWindowInsetTop(),
+                                  ins.getSystemWindowInsetRight(), ins.getSystemWindowInsetBottom())
+                    outer.padding = [l, t, r, b]
+                except Exception as e:
+                    print('insets:', e)
+            Clock.schedule_interval(insets, 1)          # cheap; also follows rotation and the keyboard
+        return outer
 
     def open_editor(self):
         self.playing = False
