@@ -1,0 +1,41 @@
+# Example script for the Video Maker.  Run:  python render_video.py example_script.txt example.mp4
+@title The Reader
+@skin fair
+@fps 30
+
+# ---- Phase 1: plain backdrop, different clothes
+@outfit tee
+@bg plain
+Hello, and welcome. My name is Adam, and today I am going to read to you.
+Every good story begins with a quiet moment, a page, and a little curiosity.
+
+---
+@outfit suit
+Now I have changed into something a little more formal.
+Notice how my lips follow every single word that I say.
+
+# ---- Phase 2: animated backgrounds
+---
+@outfit cardigan
+@bg library
+@page
+Here in the library, the lamp is swinging gently, and the dust drifts in the sunbeam.
+The clock on the wall keeps time, while I read another chapter.
+
+---
+@outfit hoodie
+@bg rain_window
+Outside, the rain is falling on the window, and a storm is rolling in.
+Did you see that flash of lightning?
+
+---
+@outfit winter
+@bg winter_cabin
+@book off
+Winter nights are the best for stories, with snow falling quietly past the cabin.
+
+---
+@outfit polo
+@bg autumn_park
+@book on
+In the autumn park the leaves tumble in the wind, and settle softly on the grass.

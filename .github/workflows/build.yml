@@ -1,0 +1,179 @@
+name: Build Vidmaker (APK)
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      python_version:
+        description: "Python the app is built with (python3 + hostpython3 must match). 3.11.9 is the tested default."
+        default: "3.11.9"
+        required: true
+
+env:
+  PY_APP_VERSION: ${{ github.event.inputs.python_version || '3.11.9' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      # The runner has only ~14 GB free; the Android SDK + NDK need more. Delete
+      # preinstalled software this build never uses. Must run before setup-python.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /usr/local/share/powershell \
+                      /opt/hostedtoolcache/CodeQL /usr/local/.ghcup /usr/share/swift
+          sudo docker image prune --all --force > /dev/null 2>&1 || true
+          sudo apt-get clean
+          # /usr/local/lib/android was runner-user-writable before deletion (GitHub's
+          # image sets that up specially); recreate it with the same ownership so
+          # later steps (android-actions/setup-android) can write there without sudo.
+          sudo mkdir -p /usr/local/lib/android
+          sudo chown -R "$(whoami)" /usr/local/lib/android
+          df -h /
+
+      - uses: actions/checkout@v4
+
+      # Python only runs Buildozer itself. The app is built against python3==<PY_APP_VERSION> from the spec.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # Android Gradle plugin 8.11 (python-for-android v2026.05.09) needs JDK 17
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            git zip unzip autoconf automake libtool pkg-config \
+            zlib1g-dev libncurses5-dev libncursesw5-dev libffi-dev libssl-dev \
+            libltdl-dev cmake build-essential ccache binutils
+          sudo apt-get install -y libtinfo5 libncurses5 || true
+
+      - name: Python tooling (pinned)
+        run: |
+          python -m pip install --upgrade pip
+          # buildozer 1.6.0 requires cython<3.0 and only checks that a `cython` command exists; python-for-android
+          # installs the cython it needs for the app (kivy) inside its own build environment
+          pip install "buildozer==1.6.0" "cython<3.0" virtualenv "setuptools<81" wheel
+
+      # python-for-android makes a venv per build and, for the second architecture, re-creates it on top of the first one
+      # while running `pip install -U pip` each time. With a newer pip that leaves a mix of pip 24.0 and 26.x files
+      # ("ImportError: cannot import name 'open_rich_spinner'"). Pinning pip to the bundled version stops the upgrade.
+      - name: Pin pip inside python-for-android's venv
+        run: |
+          echo "pip==24.0" > "$RUNNER_TEMP/pip-constraints.txt"
+          echo "PIP_CONSTRAINT=$RUNNER_TEMP/pip-constraints.txt" >> "$GITHUB_ENV"
+
+      - name: Use the requested Python version in the spec
+        run: |
+          sed -i "s/python3==[0-9.]*,hostpython3==[0-9.]*/python3==${PY_APP_VERSION},hostpython3==${PY_APP_VERSION}/" buildozer.spec
+          grep -n "^requirements" buildozer.spec
+
+      - name: Check buildozer.spec pins
+        run: |
+          for p in "p4a.branch = v2026.05.09" "android.api = 36" "android.minapi = 24" "android.ndk = 28c" "hostpython3==${PY_APP_VERSION}"; do
+            grep -qF "$p" buildozer.spec || { echo "MISSING in buildozer.spec: $p"; exit 1; }
+          done
+          python -m py_compile main.py
+          for f in icon.png presplash.png; do test -f "$f" || { echo "missing file: $f"; exit 1; }; done
+
+      - name: Cache Buildozer data
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.buildozer
+            .buildozer
+          key: buildozer-${{ runner.os }}-${{ env.PY_APP_VERSION }}-${{ hashFiles('buildozer.spec') }}
+          restore-keys: |
+            buildozer-${{ runner.os }}-${{ env.PY_APP_VERSION }}-
+
+      # buildozer 1.6.0's own automatic SDK bootstrap is unreliable on current
+      # runners: it either skips installing build-tools (no terminal to accept
+      # Google's license) or, once that's fixed, still looks for sdkmanager at
+      # the legacy `tools/bin/sdkmanager` path, which modern SDK distributions
+      # no longer ship (only `cmdline-tools/<ver>/bin/sdkmanager`). Rather than
+      # let buildozer manage its own copy, fetch a known-good SDK with this
+      # actively-maintained action (it tracks the current cmdline-tools
+      # version for us) and stage it into buildozer's expected directory,
+      # adding the legacy compatibility symlink ourselves.
+      - name: Set up Android SDK (cmdline-tools, build-tools, platform)
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools build-tools;35.0.0 platforms;android-36"
+
+      - name: Stage SDK into buildozer's expected location
+        run: |
+          BZ_SDK="$HOME/.buildozer/android/platform/android-sdk"
+          mkdir -p "$BZ_SDK"
+          cp -r "$ANDROID_SDK_ROOT/." "$BZ_SDK/"
+
+          # buildozer 1.6.0 looks for sdkmanager at this legacy path; provide
+          # a compatibility symlink to the actual cmdline-tools location.
+          CMDLINE_BIN=$(ls -d "$BZ_SDK"/cmdline-tools/*/bin | head -1)
+          mkdir -p "$BZ_SDK/tools/bin"
+          ln -sf "$CMDLINE_BIN/sdkmanager" "$BZ_SDK/tools/bin/sdkmanager"
+          ln -sf "$CMDLINE_BIN/avdmanager" "$BZ_SDK/tools/bin/avdmanager"
+
+          # Belt-and-suspenders: make sure licenses are accepted in the staged
+          # copy too, in case anything in p4a re-checks them there directly.
+          mkdir -p "$BZ_SDK/licenses"
+          # Append (>>) so the hashes already copied from the runner's SDK stay.
+          printf '8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n' \
+            >> "$BZ_SDK/licenses/android-sdk-license"
+          printf '84831b9409646a918e30573bab4c9c91346d8abd\n' \
+            >> "$BZ_SDK/licenses/android-sdk-preview-license"
+          # Dedupe, keeping order.
+          for f in android-sdk-license android-sdk-preview-license; do
+            awk 'NF && !seen[$0]++' "$BZ_SDK/licenses/$f" > "$BZ_SDK/licenses/$f.tmp" \
+              && mv "$BZ_SDK/licenses/$f.tmp" "$BZ_SDK/licenses/$f"
+          done
+          # Accept anything else still outstanding against the staged SDK.
+          yes | "$BZ_SDK/tools/bin/sdkmanager" --sdk_root="$BZ_SDK" --licenses > /dev/null || true
+
+      # Debug APK only: unsigned (random debug key), fine for sideloading onto a
+      # test device but not for publishing updates in place or uploading to Play.
+      - name: Build debug APK
+        run: |
+          buildozer -v android debug
+          df -h /
+
+      - name: Check the result (target SDK, 16 KB alignment)
+        run: |
+          ls -lh bin/
+          AAPT2=$(ls -d ~/.buildozer/android/platform/android-sdk/build-tools/*/aapt2 2>/dev/null | sort -V | tail -1)
+          for apk in bin/*.apk; do
+            echo "== $apk"
+            [ -n "$AAPT2" ] && "$AAPT2" dump badging "$apk" | grep -E "^package:|sdkVersion|targetSdkVersion" || true
+            rm -rf "$RUNNER_TEMP/apkx" && mkdir "$RUNNER_TEMP/apkx" && unzip -q "$apk" 'lib/arm64-v8a/*.so' -d "$RUNNER_TEMP/apkx" || true
+            bad=0
+            for so in "$RUNNER_TEMP"/apkx/lib/arm64-v8a/*.so; do
+              [ -f "$so" ] || continue
+              al=$(readelf -lW "$so" | awk '$1=="LOAD"{print $NF}' | sort -u | tr '\n' ' ')
+              for a in $al; do
+                if [ $((a)) -lt 16384 ]; then bad=1; echo "::warning::$(basename $so) LOAD alignment $a (< 0x4000): Google Play will reject it for target 35+"; fi
+              done
+            done
+            if [ "$bad" = "0" ]; then echo "all arm64-v8a libraries are 16 KB aligned"; fi
+          done
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: vidmaker-debug-apk
+          path: bin/*.apk
+          if-no-files-found: error
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: buildozer-logs
+          path: .buildozer/logs/**
+          if-no-files-found: ignore

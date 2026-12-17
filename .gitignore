@@ -1,0 +1,4 @@
+.buildozer/
+bin/
+__pycache__/
+voice_log.txt
